@@ -137,13 +137,13 @@ function setupCanvas() {
 }
 function pt(r, c) { return { x: MARGIN + c * CELL, y: MARGIN + r * CELL }; }
 
-// 阵营方向:人类执狼时垂直翻转棋盘,使己方始终位于底部
+// 阵营方向：双方相差 180 度，己方始终位于底部
 let boardFlipped = false;  // 手动旋转开关
-function flipped() { return (humanSide === "wolf") !== boardFlipped; }  // XOR: 自动和手动叠加
-// 逻辑位置(0..24) -> 显示行列(垂直翻转)
+function flipped() { return onlineMode ? onlineSide === "W" : (humanSide === "wolf") !== boardFlipped; }  // XOR: 自动和手动叠加
+// 逻辑位置(0..24) -> 显示行列(旋转 180 度)
 function displayRowCol(p) {
   const r = (p / 5) | 0, c = p % 5;
-  return { r: flipped() ? 4 - r : r, c };
+  return { r: flipped() ? 4 - r : r, c: flipped() ? 4 - c : c };
 }
 function displayPoint(p) {
   const { r, c } = displayRowCol(p);
@@ -152,7 +152,7 @@ function displayPoint(p) {
 // 显示行列 -> 逻辑位置
 function logicalFromDisplay(dr, dc) {
   const r = flipped() ? 4 - dr : dr;
-  return r * 5 + dc;
+  return r * 5 + (flipped() ? 4 - dc : dc);
 }
 
 function render() {
@@ -184,7 +184,7 @@ function render() {
   // 坐标标签
   ctx.fillStyle = "#7a5c3d"; ctx.font = "600 16px 'Segoe UI', 'Microsoft YaHei', sans-serif";
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  for (let c = 0; c < 5; c++) ctx.fillText(COLS[c], pt(0, c).x, MARGIN - 40);
+  for (let c = 0; c < 5; c++) ctx.fillText(COLS[flipped() ? 4 - c : c], pt(0, c).x, MARGIN - 40);
   for (let dr = 0; dr < 5; dr++) {
     const r = flipped() ? 4 - dr : dr;
     ctx.textAlign = "right"; ctx.fillText(String(5 - r), MARGIN - 42, MARGIN + dr * CELL); ctx.textAlign = "center";
@@ -274,6 +274,7 @@ function hitPoint(x, y) {
 canvas.addEventListener("click", (evt) => {
   const { x, y } = canvasPos(evt);
   const p = hitPoint(x, y);
+  if (onlineMode && (!onlineMyTurn || !onlineReady || onlineSending)) return;
   if (p < 0 || gameOver || thinking || humanSide === "spectator") return;
   if (game.turn !== humanPiece()) return;
   const own = pieceAt(p) === humanPiece();
@@ -289,9 +290,9 @@ canvas.addEventListener("click", (evt) => {
 
 // ---------- 游戏流程 ----------
 function recordGame(result, extra) {
-  if (!gameRecord.length) return Promise.resolve(null);
+  if (onlineMode || !gameRecord.length) return Promise.resolve(null);
   const payload = Object.assign({ moves: gameRecord, result: result, human: humanSide !== "spectator" }, extra || {});
-  return fetch("/api/record_game", {
+  return fetch("api/record_game", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -299,7 +300,7 @@ function recordGame(result, extra) {
 }
 
 function endGameManually(res) {
-  if (gameOver || !gameRecord.length) return;
+  if (onlineMode || gameOver || !gameRecord.length) return;
   gameOver = true;
   result = res;  // 覆盖全局 result(输赢结果)
   // 标识投降方:输方=投降方
@@ -341,149 +342,155 @@ function showToast(msg) {
 }
 
 // ---------- 联机双人 ----------
-let onlineMode = false;       // 是否在联机模式
-let onlineRoomId = null;      // 当前房间 ID
-let onlineSide = null;        // 你在房间中的阵营 "W"|"S"
-let onlinePollTimer = null;   // 轮询定时器
-let onlineLastMoveCount = 0;  // 上次同步的步数
-let onlineMyTurn = false;     // 是否轮到我走
+let onlineMode = false;
+let onlineRoomId = null;
+let onlineSide = null;
+let onlineToken = null;
+let onlinePollTimer = null;
+let onlineLastMoveCount = 0;
+let onlineMyTurn = false;
+let onlineReady = false;
+let onlineSending = false;
+let onlineGeneration = 0;
 
 function initOnlineMode() {
-  const params = new URLSearchParams(window.location.search);
-  const room = params.get("room");
-  if (room) { joinRoom(room); }
+  const room = new URLSearchParams(window.location.search).get("room");
+  if (room) joinRoom(room);
+}
+
+async function roomRequest(path, body) {
+  const resp = await fetch("api/" + path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.error || "房间请求失败");
+  return data;
+}
+
+function setOnlineControls() {
+  for (const id of ["sideSeg", "aiSeg", "endSeg"]) {
+    $(id).querySelectorAll("button").forEach(b => { b.disabled = onlineMode; });
+  }
+  for (const id of ["btnRestart", "btnUndo", "btnEndGame", "btnFlip"]) {
+    $(id).disabled = onlineMode;
+  }
+  document.querySelectorAll("#sideSeg .seg-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.side === humanSide);
+  });
+}
+
+function enterRoom(roomId, data) {
+  onlineRoomId = roomId;
+  onlineSide = data.side;
+  onlineToken = data.token;
+  sessionStorage.setItem("wolf-sheep-room:" + roomId, data.token);
+  humanSide = onlineSide === "W" ? "wolf" : "sheep";
+  boardFlipped = false;
+  thinking = false;
+  game = freshState();
+  selected = null;
+  const url = new URL(window.location.href);
+  url.searchParams.set("room", roomId);
+  window.history.replaceState({}, "", url);
+  $("roomLinkInput").value = url.href;
+  $("roomLinkBox").style.display = "block";
+  $("btnCreateRoom").style.display = "none";
+  $("btnLeaveRoom").style.display = "inline-block";
+  setOnlineControls();
+  syncRoomState(data);
+  startOnlinePoll();
 }
 
 async function createRoom() {
+  if (onlineMode) return;
+  onlineMode = true;
+  const generation = ++onlineGeneration;
+  cancelAi();
+  setOnlineControls();
   try {
-    const resp = await fetch("/api/create_room", { method: "POST" });
-    if (!resp.ok) { showToast("创建房间失败"); return; }
-    const data = await resp.json();
-    onlineRoomId = data.room_id;
-    onlineMode = true;
-    onlineSide = "W";  // 创建者执狼
-    cancelAi();
-    // 更新 URL
-    const url = new URL(window.location);
-    url.searchParams.set("room", onlineRoomId);
-    window.history.replaceState({}, "", url);
-    $("roomLinkInput").value = data.link;
-    $("roomLinkBox").style.display = "block";
-    $("roomStatus").textContent = "等待对手加入… (你是🐺)";
-    $("btnCreateRoom").style.display = "none";
-    $("btnLeaveRoom").style.display = "inline-block";
-    // 禁用 AI/阵营选择
-    $("sideSeg").style.pointerEvents = "none"; $("sideSeg").style.opacity = "0.5";
-    $("aiSeg").style.pointerEvents = "none"; $("aiSeg").style.opacity = "0.5";
-    // 重置棋盘
-    humanSide = "wolf";
-    restart();
-    startOnlinePoll();
-  } catch (_) { showToast("创建房间失败(服务未连接)"); }
+    const data = await roomRequest("create_room", {});
+    if (generation !== onlineGeneration) return;
+    enterRoom(data.room_id, data);
+  } catch (e) {
+    if (generation !== onlineGeneration) return;
+    leaveRoom(); showToast(e.message);
+  }
 }
 
 async function joinRoom(roomId) {
-  onlineRoomId = roomId;
   onlineMode = true;
+  const generation = ++onlineGeneration;
   cancelAi();
-  // 拉取房间状态确定自己是哪方
+  setOnlineControls();
   try {
-    const data = await fetchRoomState();
-    if (!data || data.error) { showToast("房间不存在或已过期"); leaveRoom(); return; }
-    // 根据已有玩家确定我方:创建者=狼,加入者=羊
-    if (data.players.W) {
-      // 狼已被占,你是羊
-      onlineSide = "S"; humanSide = "sheep";
-    } else {
-      onlineSide = "W"; humanSide = "wolf";
-    }
-    const url = new URL(window.location);
-    url.searchParams.set("room", onlineRoomId);
-    window.history.replaceState({}, "", url);
-    $("roomStatus").textContent = "联机双人 · 你是" + (onlineSide === "W" ? "🐺" : "🐑");
-    $("btnCreateRoom").style.display = "none";
-    $("btnLeaveRoom").style.display = "inline-block";
-    $("roomLinkInput").value = window.location.href;
-    $("roomLinkBox").style.display = "block";
-    // 禁用 AI/阵营选择
-    $("sideSeg").style.pointerEvents = "none"; $("sideSeg").style.opacity = "0.5";
-    $("aiSeg").style.pointerEvents = "none"; $("aiSeg").style.opacity = "0.5";
-    // 同步局面
-    syncRoomState(data);
-    startOnlinePoll();
-  } catch (_) { showToast("加入房间失败(服务未连接)"); leaveRoom(); }
+    const data = await roomRequest("room/" + encodeURIComponent(roomId) + "/join", {
+      token: sessionStorage.getItem("wolf-sheep-room:" + roomId),
+    });
+    if (generation !== onlineGeneration) return;
+    enterRoom(roomId, data);
+  } catch (e) {
+    if (generation !== onlineGeneration) return;
+    leaveRoom(); showToast(e.message);
+  }
 }
 
 function leaveRoom() {
-  onlineMode = false; onlineRoomId = null; onlineSide = null;
-  if (onlinePollTimer) { clearInterval(onlinePollTimer); onlinePollTimer = null; }
-  const url = new URL(window.location);
+  ++onlineGeneration;
+  onlineMode = false; onlineRoomId = null; onlineSide = null; onlineToken = null;
+  onlineReady = false; onlineSending = false; onlineMyTurn = false;
+  onlineLastMoveCount = 0;
+  if (onlinePollTimer) { clearTimeout(onlinePollTimer); onlinePollTimer = null; }
+  const url = new URL(window.location.href);
   url.searchParams.delete("room");
   window.history.replaceState({}, "", url);
   $("roomLinkBox").style.display = "none";
   $("roomStatus").textContent = "邀请朋友加入链接，即可 1v1 对弈";
   $("btnCreateRoom").style.display = "inline-block";
   $("btnLeaveRoom").style.display = "none";
-  $("sideSeg").style.pointerEvents = "auto"; $("sideSeg").style.opacity = "1";
-  $("aiSeg").style.pointerEvents = "auto"; $("aiSeg").style.opacity = "1";
-  cancelAi();
-  restart();
+  setOnlineControls();
+  cancelAi(); restart();
 }
 
-async function fetchRoomState() {
-  const resp = await fetch("/api/room/" + onlineRoomId);
-  if (!resp.ok) return null;
-  return await resp.json();
+function fetchRoomState(roomId = onlineRoomId) {
+  return roomRequest("room/" + encodeURIComponent(roomId));
 }
 
 function syncRoomState(data) {
-  if (!data) return;
-  game = { wolves: data.wolves, sheep: data.sheep, turn: data.turn, ply: data.ply, history: [] };
-  onlineLastMoveCount = data.move_count || 0;
-  if (data.over) {
-    gameOver = true;
-    result = data.result;
-  }
-  // 重绘
-  selected = null;
-  moveLog = [];  // 联机模式棋谱从轮询中增量追加
-  gameRecord = [];
-  undoStack = [];
-  thinking = false;
+  if (!onlineMode || !data || data.ply < game.ply) return;
+  const changed = data.ply !== game.ply;
+  game = { wolves: data.wolves, sheep: data.sheep, turn: data.turn,
+           ply: data.ply, history: (data.history || []).slice() };
+  onlineLastMoveCount = data.move_count;
+  onlineReady = !!(data.players.W && data.players.S);
+  gameOver = data.over;
+  result = data.result;
+  onlineMyTurn = onlineReady && !gameOver && game.turn === humanPiece();
+  if (changed || !onlineMyTurn) selected = null;
+  moveLog = (data.moves || []).map(m => ({ ...m, side: m.turn,
+    source: m.turn === humanPiece() ? "human" : "remote" }));
+  gameRecord = []; undoStack = [];
   render(); updateUI();
 }
 
 function startOnlinePoll() {
-  if (onlinePollTimer) clearInterval(onlinePollTimer);
-  onlinePollTimer = setInterval(async () => {
-    if (!onlineRoomId) return;
-    const data = await fetchRoomState();
-    if (!data) return;
-    // 检测新步
-    if (data.move_count > onlineLastMoveCount) {
-      // 有新步 —— 对方走了。同步局面
+  if (onlinePollTimer) clearTimeout(onlinePollTimer);
+  const generation = onlineGeneration, roomId = onlineRoomId;
+  const poll = async () => {
+    try {
+      const data = await fetchRoomState(roomId);
+      if (generation !== onlineGeneration) return;
       syncRoomState(data);
-      if (data.over) {
-        if (onlinePollTimer) clearInterval(onlinePollTimer);
-        // 记录联机对局(终局)
-        showToast(captionForResult(data.result));
-        render(); updateUI();
-        return;
-      }
-      // 轮到我走
-      onlineMyTurn = (data.turn === 0 && onlineSide === "W") || (data.turn === 1 && onlineSide === "S");
-      render(); updateUI();
+    } catch (e) {
+      if (generation !== onlineGeneration) return;
+      onlineReady = false; onlineMyTurn = false;
+      selected = null;
+      $("roomStatus").textContent = "同步失败，正在重试：" + e.message;
+      setTurnText("等待同步"); render();
     }
-    // 检测对手加入（初始时 players 为空）
-    const opp = onlineSide === "W" ? "S" : "W";
-    if (data.players && data.players[opp]) {
-      $("roomStatus").textContent = "联机双人 · 你是" + (onlineSide === "W" ? "🐺" : "🐑") + " (对手已就位)";
-    }
-    // 更新 players 映射
-    if (data.players) {
-      // 服务端暂不维护 players,这里先不管
-    }
-  }, 1500);  // 1.5s 轮询
+    if (generation === onlineGeneration) onlinePollTimer = setTimeout(poll, 800);
+  };
+  poll();
 }
 
 function captionForResult(r) {
@@ -493,6 +500,7 @@ function captionForResult(r) {
 }
 
 function applyMove(mv, source) {
+  if (onlineMode) { sendRoomMove(mv.from, mv.to); return; }
   const mover = game.turn;
   undoStack.push({ state: cloneState(game), gameOver, result });
   gameRecord.push({ wolves: game.wolves, sheep: game.sheep, turn: game.turn, from: mv.from, to: mv.to });
@@ -501,39 +509,39 @@ function applyMove(mv, source) {
   else [w2, s2] = applySheepMove(game.wolves, game.sheep, mv.from, mv.to);
   game = { wolves: w2, sheep: s2, turn: 1 - game.turn, ply: game.ply + 1, history: game.history.concat(key(game.wolves, game.sheep, game.turn)) };
   moveLog.push({ from: mv.from, to: mv.to, capture: !!mv.capture, side: mover, source });
-  // 联机模式:走子后同步到服务端(仅本机发起时;对方落子用 remote 不进这里)
-  if (onlineMode && onlineRoomId && source !== "remote") {
-    sendRoomMove(mv.from, mv.to).then(ok => {
-      if (!ok) { showToast("走子失败(可能已不是你的轮次)"); }
-    });
-  }
   const st = gameStatus(game);
   if (st.over) { gameOver = true; result = st.result; recordGame(st.result); }
   advance();
 }
 
 async function sendRoomMove(from, to) {
+  if (!onlineMyTurn || onlineSending || !onlineReady) return false;
+  const generation = onlineGeneration, roomId = onlineRoomId;
+  onlineSending = true;
+  selected = null;
+  updateUI(); render();
   try {
-    const resp = await fetch("/api/room/" + onlineRoomId + "/move", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ side: onlineSide, from, to }),
+    const data = await roomRequest("room/" + roomId + "/move", {
+      token: onlineToken, from, to, ply: game.ply,
     });
-    if (!resp.ok) { const err = await resp.json(); throw new Error(err.error); }
-    const data = await resp.json();
-    if (data.over) {
-      gameOver = true;
-      result = data.result;
-      recordGame(data.result);
-      showToast(captionForResult(data.result));
-      render(); updateUI();
-    }
-    onlineLastMoveCount++;
-    onlineMyTurn = false;
+    if (generation !== onlineGeneration) return false;
+    syncRoomState(data);
     return true;
   } catch (e) {
-    console.error(e);
+    if (generation !== onlineGeneration) return false;
+    showToast(e.message);
+    // 请求可能已被服务器接收，重新获取权威棋盘；不在本地猜测落子结果。
+    onlineReady = false; onlineMyTurn = false;
+    try {
+      const data = await fetchRoomState(roomId);
+      if (generation === onlineGeneration) syncRoomState(data);
+    } catch (_) {}
     return false;
+  } finally {
+    if (generation === onlineGeneration) {
+      onlineSending = false;
+      updateUI(); render();
+    }
   }
 }
 
@@ -558,7 +566,7 @@ function scheduleAi() {
 }
 
 async function aiMoveFromPython(state) {
-  const resp = await fetch("/api/move", {
+  const resp = await fetch("api/move", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -583,7 +591,7 @@ function randomMove(state) {
 }
 
 async function doAiTurn() {
-  if (gameOver) return;
+  if (onlineMode || gameOver) return;
   const token = ++aiToken;
   thinking = true;
   setTurnText("思考中…");
@@ -607,6 +615,7 @@ async function doAiTurn() {
 function cancelAi() { aiToken++; thinking = false; if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; } }
 
 function restart() {
+  if (onlineMode) return;
   cancelAi();
   game = freshState(); selected = null; gameOver = false; result = null;
   thinking = false; undoStack = []; moveLog = []; gameRecord = [];
@@ -622,6 +631,7 @@ function revertPly() {
 }
 
 function undo() {
+  if (onlineMode) return;
   if (thinking) return;
   cancelAi();
   if (humanSide === "spectator") { revertPly(); revertPly(); }
@@ -655,6 +665,15 @@ function updateUI() {
   }
   const agentName = aiAgent === "nn" ? "神经网络" : "随机";
   $("aiHint").textContent = aiOnline ? `AI 来源:Python(${agentName}智能体)` : "AI 来源:浏览器本地随机(未连接 Python 服务)";
+  if (onlineMode) {
+    const side = onlineSide === "W" ? "🐺 狼" : "🐑 羊";
+    $("roomStatus").textContent = "联机双人 · 你执" + side +
+      (onlineReady ? " · 对手已就位" : " · 等待对手加入或恢复同步…");
+    setTurnText(gameOver ? "对局结束" : onlineSending ? "提交中…" :
+      !onlineReady ? "等待对手 / 同步" : onlineMyTurn ? "轮到你走" : "等待对方走棋");
+    $("sideHint").textContent = "你执" + side + "，双方视角相反，己方在下方。";
+    $("aiHint").textContent = "双人对战 · 走子由服务器确认";
+  }
   updateLog();
 }
 
@@ -669,7 +688,7 @@ function updateLog() {
     mv.textContent = (m.side === WOLF ? "狼 " : "羊 ") + formatMove(m);
     if (m.capture) { const cap = document.createElement("span"); cap.className = "cap"; cap.textContent = "⚔"; mv.appendChild(cap); }
     li.appendChild(idx); li.appendChild(mv);
-    if (m.source) { const src = document.createElement("span"); src.className = "src"; src.textContent = m.source === "python" ? "AI" : (m.source === "human" ? "你" : "AI*"); li.appendChild(src); }
+    if (m.source) { const src = document.createElement("span"); src.className = "src"; src.textContent = m.source === "python" ? "AI" : (m.source === "human" ? "你" : m.source === "remote" ? "对方" : "AI*"); li.appendChild(src); }
     ol.appendChild(li);
   });
   ol.scrollTop = ol.scrollHeight;
@@ -684,9 +703,10 @@ function updateSideHint() {
 
 // ---------- 事件绑定 ----------
 $("sideSeg").addEventListener("click", (e) => {
+  if (onlineMode) return;
   const btn = e.target.closest(".seg-btn");
   if (!btn) return;
-  document.querySelectorAll(".seg-btn").forEach(b => b.classList.remove("active"));
+  document.querySelectorAll("#sideSeg .seg-btn").forEach(b => b.classList.remove("active"));
   btn.classList.add("active");
   humanSide = btn.dataset.side;
   restart();
@@ -722,10 +742,15 @@ $("btnLeaveRoom").addEventListener("click", leaveRoom);
 $("btnCopyLink").addEventListener("click", () => {
   const inp = $("roomLinkInput");
   inp.select(); inp.setSelectionRange(0, 99999);
-  navigator.clipboard.writeText(inp.value).then(() => {
+  const copy = navigator.clipboard && window.isSecureContext
+    ? navigator.clipboard.writeText(inp.value)
+    : Promise.resolve().then(() => {
+      if (!document.execCommand("copy")) throw new Error("请手动复制邀请链接");
+    });
+  copy.then(() => {
     const fb = $("copyFeedback"); fb.style.display = "inline";
     setTimeout(() => { fb.style.display = "none"; }, 1500);
-  }).catch(() => {});
+  }).catch(() => showToast("请选中并手动复制邀请链接"));
 });
 
 // ---------- 启动 ----------

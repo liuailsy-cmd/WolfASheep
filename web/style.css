@@ -103,6 +103,7 @@ body {
 .btn.primary { background: var(--wolf); color: #fff; border-color: var(--wolf); }
 .btn.primary:hover { background: #443d36; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.seg-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .hint { margin-top: 10px; font-size: 12px; color: var(--muted); line-height: 1.5; }
 

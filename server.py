@@ -95,6 +95,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/create_room":
             self._api_create_room()
             return
+        if path.startswith("/api/room/") and path.endswith("/join"):
+            self._api_room_join(path)
+            return
         if path.startswith("/api/room/") and path.endswith("/move"):
             self._api_room_move(path)
             return
@@ -201,41 +204,70 @@ class Handler(BaseHTTPRequestHandler):
     # -- 联机双人房间 -----------------------------------------------------------
     def _api_create_room(self):
         room = create_room()
-        json_response(self, 200, {"room_id": room["id"], "link": f"http://{self.headers.get('Host', '127.0.0.1:8000')}/?room={room['id']}"})
+        json_response(self, 200, {"room_id": room["id"], "side": "W",
+                                  "token": room["players"]["W"], **room_snapshot(room)})
+
+    def _api_room_join(self, path: str):
+        room_id = path[len("/api/room/"):-len("/join")]
+        body = self._read_json()
+        with rooms_lock:
+            room = rooms.get(room_id)
+            if not room:
+                json_response(self, 404, {"error": "房间不存在或已过期"})
+                return
+            token = body.get("token")
+            side = next((s for s, t in room["players"].items() if t == token), None)
+            if side is None:
+                if "S" in room["players"]:
+                    json_response(self, 409, {"error": "房间已满，请使用原来的页面继续对局"})
+                    return
+                side, token = "S", secrets.token_urlsafe(24)
+                room["players"][side] = token
+            room["touched"] = time.time()
+            json_response(self, 200, {"side": side, "token": token, **room_snapshot(room)})
 
     def _api_room_state(self, room_id: str):
-        room = rooms.get(room_id)
-        if not room:
-            json_response(self, 404, {"error": "房间不存在或已过期"})
-            return
-        json_response(self, 200, {
-            "wolves": room["wolves"],
-            "sheep": room["sheep"],
-            "turn": room["turn"],
-            "ply": room["ply"],
-            "players": room["players"],  # {wolf: ?, sheep: ?}
-            "move_count": len(room["moves"]),
-            "result": room.get("result"),
-            "over": bool(room.get("result")),
-        })
+        with rooms_lock:
+            room = rooms.get(room_id)
+            if not room:
+                json_response(self, 404, {"error": "房间不存在或已过期"})
+                return
+            json_response(self, 200, room_snapshot(room))
 
     def _api_room_move(self, path: str):
+        with rooms_lock:
+            self._apply_room_move(path)
+
+    def _apply_room_move(self, path: str):
         room_id = path[len("/api/room/"):-len("/move")]
         room = rooms.get(room_id)
         if not room:
             json_response(self, 404, {"error": "房间不存在或已过期"})
             return
         body = self._read_json()
-        side = str(body.get("side") or "")
-        frm = int(body["from"])
-        to = int(body["to"])
+        side = next((s for s, token in room["players"].items()
+                     if token == body.get("token")), None)
+        if side is None:
+            json_response(self, 403, {"error": "玩家身份无效，请重新加入房间"})
+            return
+        if room["result"] is not None or len(room["players"]) < 2:
+            json_response(self, 409, {"error": "对局已结束或对手尚未加入"})
+            return
+        if body.get("ply") != room["ply"]:
+            json_response(self, 409, {"error": "棋盘已更新，请等待同步后再走"})
+            return
+        try:
+            frm, to = int(body["from"]), int(body["to"])
+        except (KeyError, TypeError, ValueError):
+            json_response(self, 400, {"error": "走子坐标无效"})
+            return
         # 校验轮次
         expected = "W" if room["turn"] == 0 else "S"
         if side != expected:
             json_response(self, 403, {"error": f"不是你的轮次(当前应为 {expected})"})
             return
         # 校验合法性
-        state = protocol.GameState(room["wolves"], room["sheep"], room["turn"], room["ply"], [])
+        state = protocol.GameState(room["wolves"], room["sheep"], room["turn"], room["ply"], tuple(room["history"]))
         legal = protocol.legal_moves(state)
         if not any(m.frm == frm and m.to == to for m in legal):
             json_response(self, 400, {"error": "非法走法"})
@@ -246,7 +278,8 @@ class Handler(BaseHTTPRequestHandler):
         room["wolves"], room["sheep"], room["turn"], room["ply"] = (
             new_state.wolves, new_state.sheep, new_state.turn, new_state.ply)
         room["moves"].append({"wolves": state.wolves, "sheep": state.sheep, "turn": state.turn,
-                               "from": frm, "to": to})
+                               "from": frm, "to": to, "capture": move.capture})
+        room["history"] = list(new_state.history)
         room["touched"] = time.time()
         # 检查终局
         over, res = protocol.terminal_outcome(new_state)
@@ -254,17 +287,9 @@ class Handler(BaseHTTPRequestHandler):
             room["result"] = res
             # 落盘联机对局记录
             record = {"moves": list(room["moves"]), "result": res, "human": True,
-                      "mode": "pvp", "players": dict(room["players"])}
+                      "mode": "pvp"}
             _save_game_record(ROOM_GAMES, record)
-        json_response(self, 200, {
-            "ok": True,
-            "wolves": room["wolves"],
-            "sheep": room["sheep"],
-            "turn": room["turn"],
-            "ply": room["ply"],
-            "result": room.get("result"),
-            "over": over,
-        })
+        json_response(self, 200, {"ok": True, **room_snapshot(room)})
 
 
 def _save_game_record(path: str, record: dict):
@@ -297,7 +322,8 @@ def create_room() -> dict:
         "turn": 0,  # 0=狼, 1=羊
         "ply": 0,
         "moves": [],
-        "players": {},  # {"W": session_id, "S": session_id}
+        "players": {"W": secrets.token_urlsafe(24)},
+        "history": [],
         "result": None,
         "created": time.time(),
         "touched": time.time(),
@@ -305,6 +331,14 @@ def create_room() -> dict:
     with rooms_lock:
         rooms[rid] = room
     return room
+
+
+def room_snapshot(room):
+    """Public room state; player credentials never leave their own join response."""
+    return {k: room[k] for k in ("wolves", "sheep", "turn", "ply", "history", "moves", "result")} | {
+        "players": {s: True for s in room["players"]},
+        "move_count": len(room["moves"]), "over": room["result"] is not None,
+    }
 
 
 def main():
