@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>狼吃羊棋 · Wolf &amp; Sheep</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <h1>🐺 狼吃羊棋 <span class="sub">Wolf &amp; Sheep</span></h1>
+      <p class="tagline">5×5 棋盘 · 3 狼 vs 15 羊 · 狼先手</p>
+    </header>
+
+    <main class="main">
+      <!-- 棋盘 -->
+      <section class="board-wrap">
+        <canvas id="board" width="600" height="600"></canvas>
+      </section>
+
+      <!-- 控制面板 -->
+      <aside class="panel">
+        <div class="card status-card">
+          <div class="turn-row">
+            <span class="label">当前行棋</span>
+            <span id="turnText" class="turn wolf">狼</span>
+          </div>
+          <div class="stat-row">
+            <div class="stat">
+              <span class="stat-num" id="sheepCount">15</span>
+              <span class="stat-label">羊存活</span>
+            </div>
+            <div class="stat">
+              <span class="stat-num" id="wolfCount">3</span>
+              <span class="stat-label">狼存活</span>
+            </div>
+            <div class="stat">
+              <span class="stat-num" id="plyCount">0</span>
+              <span class="stat-label">回合</span>
+            </div>
+          </div>
+          <div id="resultBanner" class="result hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="label">选择阵营</div>
+          <div class="seg" id="sideSeg">
+            <button class="seg-btn active" data-side="wolf">🐺 狼</button>
+            <button class="seg-btn" data-side="sheep">🐑 羊</button>
+            <button class="seg-btn" data-side="spectator">👀 观战</button>
+          </div>
+          <div class="hint" id="sideHint">你执狼,狼先手。</div>
+        </div>
+
+        <div class="card" id="roomCard">
+          <div class="label">🌐 联机双人</div>
+          <div id="roomStatus" class="hint" style="margin-bottom:8px">邀请朋友加入链接，即可 1v1 对弈</div>
+          <div id="roomLinkBox" style="display:none; margin-bottom:8px">
+            <input id="roomLinkInput" type="text" readonly style="width:100%;padding:6px;border:1px solid #aaa;border-radius:4px;font-size:12px;box-sizing:border-box" />
+            <button id="btnCopyLink" class="btn" style="width:100%;margin-top:4px">📋 复制链接</button>
+            <span id="copyFeedback" style="font-size:12px;color:#2d6a4f;display:none">✓ 已复制</span>
+          </div>
+          <div class="btn-row">
+            <button id="btnCreateRoom" class="btn primary">🏠 创建房间</button>
+            <button id="btnLeaveRoom" class="btn" style="display:none">🚪 退出房间</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="label">AI 强度</div>
+          <div class="seg" id="aiSeg">
+            <button class="seg-btn active" data-agent="nn">🧠 神经网络</button>
+            <button class="seg-btn" data-agent="random">🎲 随机</button>
+          </div>
+          <div class="hint" id="aiAgentHint">当前:神经网络(未连接 Python 服务时自动回退本地随机)</div>
+        </div>
+
+        <div class="card">
+          <div class="label">操作</div>
+          <div class="btn-row">
+            <button id="btnRestart" class="btn primary">↺ 重开</button>
+            <button id="btnUndo" class="btn">↩ 悔棋</button>
+            <button id="btnFlip" class="btn">🔄 旋转</button>
+          </div>
+          <div class="hint" id="aiHint">AI 来源:Python(随机智能体)</div>
+        </div>
+
+        <div class="card">
+          <div class="label">结束对局(手动判结果/认输)</div>
+          <div class="seg" id="endSeg">
+            <button class="seg-btn" data-result="1">🐺 狼胜</button>
+            <button class="seg-btn" data-result="2">🐑 羊胜</button>
+            <button class="seg-btn" data-result="3">🤝 和棋</button>
+          </div>
+          <button id="btnEndGame" class="btn primary" style="width:100%; margin-top:10px">⏹ 结束并记录本局</button>
+          <div class="hint">手动结束时,记录会标注谁投降(输方=投降方)</div>
+        </div>
+
+        <div class="card log-card">
+          <div class="label">棋谱</div>
+          <ol id="moveLog" class="move-log"></ol>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      规则:狼隔 1 空格跳 2 格吃羊 · 羊剩 3 只狼胜 · 一方无路可走则负 · 循环和棋
+    </footer>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>

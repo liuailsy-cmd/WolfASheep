@@ -1,0 +1,32 @@
+# Python environments and caches
+.venv*/
+venv/
+env/
+__pycache__/
+*.py[cod]
+pip-*/
+
+# Secrets
+.env
+.env.*
+
+# Data, models, training output and downloads
+/data/
+/datasets/
+/rl/data/
+/rl/checkpoints/
+/artifacts/
+/downloads/
+*.log
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.npz
+*.npy
+*.pt
+*.pth
+*.ckpt
+*.wdlz
+*.dtmz
