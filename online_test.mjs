@@ -28,23 +28,34 @@ function client(url = base, storage = new Map()) {
     fetch: (path, options) => fetch(new URL(path, window.location), options),
   };
   vm.createContext(sandbox);
-  vm.runInContext(source, sandbox);
+  const ready = vm.runInContext(source, sandbox);
   const run = code => vm.runInContext(code, sandbox);
   // Rendering already ran during startup; keep the assertions focused on game behavior.
   run('render = () => {}; showToast = () => {};');
-  return {run, sandbox, storage};
+  return {run, sandbox, storage, ready};
 }
 
-const host = client(), guest = client(), third = client();
+const inviter = client(), clients = [inviter];
 try {
-  await host.run('createRoom()');
-  const room = host.run('onlineRoomId');
+  await inviter.run('createRoom()');
+  const room = inviter.run('onlineRoomId');
   assert.ok(room);
-  assert.equal(host.run('onlineSide'), 'W');
-  assert.equal(host.run('onlineReady'), false);
-  await guest.run(`joinRoom(${JSON.stringify(room)})`);
-  await host.run('fetchRoomState().then(syncRoomState)');
-  assert.equal(guest.run('onlineSide'), 'S');
+  const ownUrl = inviter.sandbox.window.location.href;
+  const inviteUrl = inviter.sandbox.document.getElementById('roomLinkInput').value;
+  assert.equal(new URL(ownUrl).searchParams.get('role'), 'host');
+  assert.equal(new URL(inviteUrl).searchParams.get('role'), 'guest');
+  assert.equal(new URL(inviteUrl).searchParams.has('player'), false);
+  assert.notEqual(new URL(ownUrl).searchParams.get('player'), new URL(inviteUrl).searchParams.get('invite'));
+  assert.equal(inviter.run('onlineReady'), false);
+  // Simulate an invitation opened in a tab with the creator's copied storage.
+  inviter.storage.set('wolf-sheep-room:' + room, inviter.run('onlineToken'));
+  const invited = client(inviteUrl, inviter.storage); clients.push(invited);
+  await invited.ready;
+  assert.equal(invited.run('onlineRole'), 'guest');
+  assert.notEqual(inviter.run('onlineSide'), invited.run('onlineSide'));
+  await inviter.run('fetchRoomState().then(syncRoomState)');
+  const host = inviter.run('onlineSide') === 'W' ? inviter : invited;
+  const guest = host === inviter ? invited : inviter;
   assert.equal(host.run('onlineMyTurn'), true);
   assert.equal(guest.run('onlineMyTurn'), false);
   assert.equal(host.run('flipped()'), true);
@@ -86,15 +97,18 @@ try {
   assert.equal(host.run('game.ply'), 2);
   host.run('restart(); undo(); endGameManually(1);');
   assert.equal(host.run('game.ply'), 2);
-  await third.run(`joinRoom(${JSON.stringify(room)})`);
+  const third = client(); clients.push(third);
+  await third.run(`joinRoom(${JSON.stringify(room)}, "fake")`);
   assert.equal(third.run('onlineMode'), false);
-  const token = host.run('onlineToken');
-  host.run('leaveRoom()');
-  await host.run(`joinRoom(${JSON.stringify(room)})`);
-  assert.equal(host.run('onlineToken'), token);
-  assert.equal(host.run('onlineSide'), 'W');
-  assert.equal(host.run('game.ply'), 2);
-  console.log('PASS: invitation roles, opposite views/clicks, alternating moves, pending submission, polling, reconnect and full room');
+  // Both identity URLs restore the original side in a fresh browser without storage.
+  for (const original of [inviter, invited]) {
+    const restored = client(original.sandbox.window.location.href); clients.push(restored);
+    await restored.ready;
+    assert.equal(restored.run('onlineSide'), original.run('onlineSide'));
+    assert.equal(restored.run('onlineToken'), original.run('onlineToken'));
+    assert.equal(restored.run('game.ply'), 2);
+  }
+  console.log('PASS: distinct identity URLs, random sides, copied storage isolation, opposite views/clicks, alternating moves, pending submission, polling, reconnect and invalid identity rejection');
 } finally {
-  for (const c of [host, guest, third]) c.run('leaveRoom(); cancelAi();');
+  for (const c of clients) c.run('leaveRoom(); cancelAi();');
 }

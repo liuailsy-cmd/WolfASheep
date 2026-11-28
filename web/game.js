@@ -346,6 +346,7 @@ let onlineMode = false;
 let onlineRoomId = null;
 let onlineSide = null;
 let onlineToken = null;
+let onlineRole = null;
 let onlinePollTimer = null;
 let onlineLastMoveCount = 0;
 let onlineMyTurn = false;
@@ -354,8 +355,10 @@ let onlineSending = false;
 let onlineGeneration = 0;
 
 function initOnlineMode() {
-  const room = new URLSearchParams(window.location.search).get("room");
-  if (room) joinRoom(room);
+  const params = new URLSearchParams(window.location.search);
+  const room = params.get("room");
+  // Invitation identity takes precedence even if this browser was previously the host.
+  if (room) return joinRoom(room, params.get("invite") || params.get("player"));
 }
 
 async function roomRequest(path, body) {
@@ -384,7 +387,7 @@ function enterRoom(roomId, data) {
   onlineRoomId = roomId;
   onlineSide = data.side;
   onlineToken = data.token;
-  sessionStorage.setItem("wolf-sheep-room:" + roomId, data.token);
+  onlineRole = data.role;
   humanSide = onlineSide === "W" ? "wolf" : "sheep";
   boardFlipped = false;
   thinking = false;
@@ -392,8 +395,15 @@ function enterRoom(roomId, data) {
   selected = null;
   const url = new URL(window.location.href);
   url.searchParams.set("room", roomId);
+  url.searchParams.delete("invite");
+  url.searchParams.set("player", data.token);
+  url.searchParams.set("role", data.role);
   window.history.replaceState({}, "", url);
-  $("roomLinkInput").value = url.href;
+  const invite = new URL(url.href);
+  invite.searchParams.delete("player");
+  invite.searchParams.set("invite", data.invite_token);
+  invite.searchParams.set("role", "guest");
+  $("roomLinkInput").value = invite.href;
   $("roomLinkBox").style.display = "block";
   $("btnCreateRoom").style.display = "none";
   $("btnLeaveRoom").style.display = "inline-block";
@@ -418,14 +428,14 @@ async function createRoom() {
   }
 }
 
-async function joinRoom(roomId) {
+async function joinRoom(roomId, token) {
   onlineMode = true;
   const generation = ++onlineGeneration;
   cancelAi();
   setOnlineControls();
   try {
     const data = await roomRequest("room/" + encodeURIComponent(roomId) + "/join", {
-      token: sessionStorage.getItem("wolf-sheep-room:" + roomId),
+      token,
     });
     if (generation !== onlineGeneration) return;
     enterRoom(roomId, data);
@@ -438,11 +448,13 @@ async function joinRoom(roomId) {
 function leaveRoom() {
   ++onlineGeneration;
   onlineMode = false; onlineRoomId = null; onlineSide = null; onlineToken = null;
+  onlineRole = null;
   onlineReady = false; onlineSending = false; onlineMyTurn = false;
   onlineLastMoveCount = 0;
   if (onlinePollTimer) { clearTimeout(onlinePollTimer); onlinePollTimer = null; }
   const url = new URL(window.location.href);
   url.searchParams.delete("room");
+  for (const key of ["player", "invite", "role"]) url.searchParams.delete(key);
   window.history.replaceState({}, "", url);
   $("roomLinkBox").style.display = "none";
   $("roomStatus").textContent = "邀请朋友加入链接，即可 1v1 对弈";
@@ -667,7 +679,7 @@ function updateUI() {
   $("aiHint").textContent = aiOnline ? `AI 来源:Python(${agentName}智能体)` : "AI 来源:浏览器本地随机(未连接 Python 服务)";
   if (onlineMode) {
     const side = onlineSide === "W" ? "🐺 狼" : "🐑 羊";
-    $("roomStatus").textContent = "联机双人 · 你执" + side +
+    $("roomStatus").textContent = (onlineRole === "host" ? "邀请方" : "受邀方") + " · 随机分配：你执" + side +
       (onlineReady ? " · 对手已就位" : " · 等待对手加入或恢复同步…");
     setTurnText(gameOver ? "对局结束" : onlineSending ? "提交中…" :
       !onlineReady ? "等待对手 / 同步" : onlineMyTurn ? "轮到你走" : "等待对方走棋");

@@ -38,14 +38,15 @@ class OnlineTests(unittest.TestCase):
             return response.code, json.load(response)
 
     def test_two_players_refresh_turns_history_and_duplicate_requests(self):
-        _, host = self.request("/api/create_room", {})
+        with patch.object(server.secrets, "choice", return_value="W"):
+            _, host = self.request("/api/create_room", {})
         path = "/api/room/" + host["room_id"]
         move = {"token": host["token"], "from": 2, "to": 12, "ply": 0}
         self.assertEqual(self.request(path + "/move", move)[0], 409)
-        _, guest = self.request(path + "/join", {})
+        _, guest = self.request(path + "/join", {"token": host["invite_token"]})
         self.assertEqual((host["side"], guest["side"]), ("W", "S"))
         self.assertNotEqual(host["token"], guest["token"])
-        self.assertEqual(self.request(path + "/join", {})[0], 409)
+        self.assertEqual(self.request(path + "/join", {})[0], 403)
         _, restored = self.request(path + "/join", {"token": host["token"]})
         self.assertEqual(restored["side"], "W")
         self.assertEqual(self.request(path + "/move", {**move, "token": "fake", "side": "W"})[0], 403)
@@ -69,12 +70,14 @@ class OnlineTests(unittest.TestCase):
             server.rooms[host["room_id"]]["result"] = 3
         self.assertEqual(self.request(path + "/move", {**move, "ply": 2})[0], 409)
 
-    def test_only_one_guest_can_claim_seat_and_finished_game_is_shared(self):
-        _, host = self.request("/api/create_room", {})
+    def test_invite_link_has_stable_identity_and_finished_game_is_shared(self):
+        with patch.object(server.secrets, "choice", return_value="W"):
+            _, host = self.request("/api/create_room", {})
         path = "/api/room/" + host["room_id"]
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            joins = list(pool.map(lambda _: self.request(path + "/join", {}), range(2)))
-        self.assertEqual(sorted(status for status, _ in joins), [200, 409])
+            joins = list(pool.map(lambda _: self.request(path + "/join", {"token": host["invite_token"]}), range(2)))
+        self.assertEqual([status for status, _ in joins], [200, 200])
+        self.assertEqual(joins[0][1]["token"], joins[1][1]["token"])
         with server.rooms_lock:
             server.rooms[host["room_id"]]["ply"] = 239
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,6 +92,23 @@ class OnlineTests(unittest.TestCase):
             record = Path(record_path).read_text(encoding="utf-8")
             self.assertNotIn(host["token"], record)
             self.assertEqual(len(record.splitlines()), 1)
+
+    def test_both_random_assignments_and_role_tampering(self):
+        for host_side in ("W", "S"):
+            with self.subTest(host_side=host_side):
+                with patch.object(server.secrets, "choice", return_value=host_side):
+                    _, host = self.request("/api/create_room", {})
+                path = "/api/room/" + host["room_id"]
+                self.assertEqual(host["side"], host_side)
+                self.assertEqual(host["role"], "host")
+                self.assertFalse(all(host["players"].values()))
+                _, guest = self.request(path + "/join", {
+                    "token": host["invite_token"], "role": "host", "side": host_side})
+                self.assertEqual(guest["side"], "S" if host_side == "W" else "W")
+                self.assertEqual(guest["role"], "guest")
+                _, restored = self.request(path + "/join", {"token": host["token"]})
+                self.assertEqual(restored["side"], host_side)
+                self.assertEqual(self.request(path + "/join", {"token": "fake"})[0], 403)
 
 
 if __name__ == "__main__":

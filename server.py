@@ -47,6 +47,7 @@ def json_response(handler: BaseHTTPRequestHandler, status: int, obj):
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-store")
     handler.send_header("Access-Control-Allow-Origin", "*")
     handler.end_headers()
     handler.wfile.write(body)
@@ -204,8 +205,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- 联机双人房间 -----------------------------------------------------------
     def _api_create_room(self):
         room = create_room()
-        json_response(self, 200, {"room_id": room["id"], "side": "W",
-                                  "token": room["players"]["W"], **room_snapshot(room)})
+        json_response(self, 200, {"room_id": room["id"],
+                                  **player_snapshot(room, room["host_side"])})
 
     def _api_room_join(self, path: str):
         room_id = path[len("/api/room/"):-len("/join")]
@@ -218,13 +219,11 @@ class Handler(BaseHTTPRequestHandler):
             token = body.get("token")
             side = next((s for s, t in room["players"].items() if t == token), None)
             if side is None:
-                if "S" in room["players"]:
-                    json_response(self, 409, {"error": "房间已满，请使用原来的页面继续对局"})
-                    return
-                side, token = "S", secrets.token_urlsafe(24)
-                room["players"][side] = token
+                json_response(self, 403, {"error": "缺少有效身份链接，请让邀请方重新复制邀请链接"})
+                return
+            room["joined"][side] = True
             room["touched"] = time.time()
-            json_response(self, 200, {"side": side, "token": token, **room_snapshot(room)})
+            json_response(self, 200, player_snapshot(room, side))
 
     def _api_room_state(self, room_id: str):
         with rooms_lock:
@@ -250,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
         if side is None:
             json_response(self, 403, {"error": "玩家身份无效，请重新加入房间"})
             return
-        if room["result"] is not None or len(room["players"]) < 2:
+        if room["result"] is not None or not all(room["joined"].values()):
             json_response(self, 409, {"error": "对局已结束或对手尚未加入"})
             return
         if body.get("ply") != room["ply"]:
@@ -315,6 +314,7 @@ def _cleanup_rooms():
 def create_room() -> dict:
     _cleanup_rooms()
     rid = secrets.token_hex(4)
+    host_side = secrets.choice(("W", "S"))
     room = {
         "id": rid,
         "wolves": 14,  # 3 狼位: bit 0,1,2 (位置 0-24)
@@ -322,7 +322,9 @@ def create_room() -> dict:
         "turn": 0,  # 0=狼, 1=羊
         "ply": 0,
         "moves": [],
-        "players": {"W": secrets.token_urlsafe(24)},
+        "players": {"W": secrets.token_urlsafe(24), "S": secrets.token_urlsafe(24)},
+        "host_side": host_side,
+        "joined": {"W": host_side == "W", "S": host_side == "S"},
         "history": [],
         "result": None,
         "created": time.time(),
@@ -336,9 +338,16 @@ def create_room() -> dict:
 def room_snapshot(room):
     """Public room state; player credentials never leave their own join response."""
     return {k: room[k] for k in ("wolves", "sheep", "turn", "ply", "history", "moves", "result")} | {
-        "players": {s: True for s in room["players"]},
+        "players": dict(room["joined"]),
         "move_count": len(room["moves"]), "over": room["result"] is not None,
     }
+
+
+def player_snapshot(room, side):
+    guest_side = "S" if room["host_side"] == "W" else "W"
+    return {**room_snapshot(room), "side": side, "token": room["players"][side],
+            "role": "host" if side == room["host_side"] else "guest",
+            "invite_token": room["players"][guest_side]}
 
 
 def main():
