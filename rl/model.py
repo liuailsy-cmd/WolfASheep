@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
+import math
 
 
 class PolicyValueNet(nn.Module):
@@ -47,6 +48,13 @@ def masked_probs(logits, mask):
 def sample_action(probs):
     """probs (B,625) -> (B,) 采样动作索引。"""
     return torch.multinomial(probs, 1).squeeze(-1)
+
+
+def policy_probs(logits, mask, temperature=1.0):
+    """合法动作上的多项分布；缩放 logits 避免概率幂运算下溢，温度必须为正。"""
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError('采样温度必须是有限正数')
+    return masked_probs(logits / temperature, mask)
 
 
 def greedy_action(logits, mask):

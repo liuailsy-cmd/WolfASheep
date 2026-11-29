@@ -13,7 +13,7 @@ import torch
 from ai.protocol import GameState, Move, legal_moves, terminal_outcome
 from ai.rules import WOLF, SHEEP, WOLF_WIN, SHEEP_WIN, DRAW
 from rl.features import encode, move_mask, idx_to_move
-from rl.model import PolicyValueNet, masked_probs, sample_action, greedy_action
+from rl.model import PolicyValueNet, policy_probs, sample_action
 
 
 def encode_state(state):
@@ -23,19 +23,16 @@ def encode_state(state):
     return feats, mask
 
 
-def net_move_fn(net, device, temperature=0.0):
+def net_move_fn(net, device, temperature=1.0):
+    """将模型适配为合法策略上的多项分布采样落子函数。"""
     def fn(state):
         feats, mask = encode_state(state)
         x = torch.from_numpy(feats).unsqueeze(0).float().to(device)
         m = torch.from_numpy(mask).unsqueeze(0).bool().to(device)
         with torch.no_grad():
             logits, _ = net(x)
-        if temperature <= 0:
-            a = greedy_action(logits, m).item()
-        else:
-            probs = masked_probs(logits, m) ** (1.0 / temperature)
-            probs /= probs.sum(1, keepdim=True)
-            a = sample_action(probs).item()
+        probs = policy_probs(logits, m, temperature)
+        a = sample_action(probs).item()
         f, t = idx_to_move(a)
         cap = (state.turn == WOLF) and bool((state.sheep >> t) & 1)
         return Move(f, t, cap)
@@ -47,11 +44,17 @@ def random_move_fn(state):
     return random.choice(legal_moves(state))
 
 
-def play_match(model_move, opp_move, games, seed=0):
+def play_match(model_move, opp_move, games, seed=0, trace_path=None):
     """model 在第 g 局交替执狼/执羊,统计 model 胜/负/和。"""
+    import json
+    import random
+    records = []
     res = {"win": 0, "loss": 0, "draw": 0}
     for g in range(games):
         model_wolf = (g % 2 == 0)
+        random.seed(seed + g)
+        torch.manual_seed(seed + g)
+        moves = []
         state = GameState()
         while True:
             over, outcome = terminal_outcome(state)
@@ -61,9 +64,18 @@ def play_match(model_move, opp_move, games, seed=0):
                 else:
                     model_win = (outcome == WOLF_WIN) == model_wolf
                     res["win" if model_win else "loss"] += 1
+                records.append({'game': g+1, 'seed': seed+g, 'model_side': 'W' if model_wolf else 'S',
+                                'result': outcome, 'ply': state.ply, 'moves': moves})
                 break
             mv = model_move(state) if (state.turn == WOLF) == model_wolf else opp_move(state)
+            if trace_path is not None:
+                moves.append({'turn':state.turn, **mv.to_json()})
             state = state.after(mv)
+    if trace_path is not None:
+        from pathlib import Path
+        path = Path(trace_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(json.dumps(r)+'\n' for r in records), encoding='utf-8')
     return res
 
 

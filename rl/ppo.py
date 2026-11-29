@@ -18,7 +18,7 @@ from ai.protocol import GameState, Move, legal_moves, terminal_outcome
 from ai.rules import WOLF, SHEEP, WOLF_WIN, SHEEP_WIN, DRAW
 from rl.common import Logger, seed_all
 from rl.features import encode, move_mask, idx_to_move
-from rl.model import PolicyValueNet, masked_probs, sample_action, count_params
+from rl.model import PolicyValueNet, masked_probs, policy_probs, sample_action, count_params
 from rl.mcts import value_for
 from rl.eval import net_move_fn, random_move_fn, play_match
 
@@ -38,7 +38,7 @@ def play_episode(net, device):
         m = torch.from_numpy(mask).unsqueeze(0).bool().to(device)
         with torch.no_grad():
             logits, val = net(x)
-        probs = masked_probs(logits, m)
+        probs = policy_probs(logits, m)
         a = int(sample_action(probs).item())
         logp = float(torch.log(probs[0, a] + 1e-12).item())
         f, t = idx_to_move(a)

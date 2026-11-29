@@ -1,0 +1,20 @@
+# 一次性监督初始化：成功后只使用reinforcement.yaml，不能再次监督微调。
+mode: supervised
+base_model: best # best=当前登记的最佳模型，也可填写项目相对路径或绝对路径
+data:
+  path: rl/data/human_games.jsonl
+  recent_games: 1000 # 按JSONL追加顺序取最近N条有效、去重对局；不足则全部使用
+output_dir: rl/checkpoints/versions
+runtime:
+  seed: 20261129
+  threads: 1
+training:
+  epochs: 5
+  batch: 64
+  lr: 0.00005
+  val_frac: 0.1
+  wd: 0.0001
+  lambda_v: 0.1
+evaluation:
+  games: 20 # 新旧模型双方各执狼10局
+  temperature: 1.0

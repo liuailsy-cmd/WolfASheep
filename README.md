@@ -1,186 +1,129 @@
-# 狼吃羊棋 · Web 版(Wolf & Sheep)
+# 狼吃羊棋 · 服务端驱动的人机对弈
 
-一个"狼吃羊棋"(Wolf & Sheep)的网页复刻:**前端**负责棋盘与交互,**Python** 负责 AI。
-AI 当前为**随机智能体**(占位实现),但已预留清晰的接口,后续可无缝替换为上游
-[lang-chi-yang-qi](https://github.com/0irina/lang-chi-yang-qi) 项目的逆向破解引擎
-(96 亿局面表 / 精确距离表 / 高压走廊开局库)。
-
-## 规则(与上游项目一致)
-
-- 5×5 棋盘,**3 狼**(顶行中间 B5/C5/D5)**15 羊**(下三行),狼先手;
-- 双方轮流,每回合动一个棋子,上下左右走一格;
-- 吃子:狼与羊在同一直线、中间恰好隔 1 个空格时,狼跳 2 格落到羊的位置吃掉;
-- 终局:**羊剩 3 只 = 狼胜**;**狼无路可走 = 羊胜**;**羊无路可走 = 狼胜**;
-- 循环局面 = 和棋(重复规则不对称:狼可重复,羊必须变招;三重复 / 240 手判和)。
-
-> 初始局面狼首着唯一正招为 `C5→C3` 吃(其余 7 手全输)——随机 AI 只是占位,不代表最优。
-
-## 目录结构
-
-```
-wolf-sheep/
-├─ server.py              # Python 标准库 HTTP 服务器(托管前端 + AI 接口)
-├─ ai/
-│  ├─ rules.py            # 权威规则(位棋盘,与上游 solver/rules.py 语义一致)
-│  ├─ protocol.py         # 状态/着法类型 + JSON 契约 + 合法性 + 终局判定
-│  └─ agents/
-│     ├─ base.py          # Agent 抽象基类(choose_move 接口)
-│     ├─ random.py        # 随机智能体(占位)
-│     └─ __init__.py      # 智能体注册表
-└─ web/
-   ├─ index.html          # 界面
-   ├─ style.css           # 样式
-   └─ game.js             # 前端逻辑(规则镜像 + 交互 + 调 AI)
-```
+网页提供棋盘、选子和操作面板，Python 服务负责规则、轮次、AI 调用、落子和数据保存。支持执狼、执羊和 AI 观战；不提供联机房间或邀请功能。
 
 ## 运行
 
-基础网页服务只需 Python 标准库；神经网络推理和训练请先安装下方独立环境。推荐 Python 3.12。
-
-```bash
-python server.py            # 默认端口 8000
-# 或指定端口: python server.py 9000
-```
-
-然后浏览器打开 <http://127.0.0.1:8000/> 即可。
-
-> 前端在连接不上 Python 服务时会自动回退到浏览器本地随机 AI,游戏仍可独立运行
-> (直接双击 `web/index.html` 也能玩,只是 AI 用本地 JS 随机)。
-
-## 基本功能
-
-- **选择阵营**:🐺 狼 / 🐑 羊 / 👀 观战(AI 对 AI),点击即重开;
-- **重开**:回到初始局面(保留当前阵营);
-- **悔棋**:撤销到轮到你(对 AI 时撤一整轮);
-- 当前行棋方、双方存活数、回合数、胜负/和棋提示、棋谱记录、吃子高亮。
-
-## AI 接口(预留,便于后续扩展)
-
-前端与 Python 之间唯一的 JSON 契约:
-
-**`POST /api/move`** —— 请求一着:
-
-```json
-{
-  "wolves": 14,           // 狼的位棋盘(int,bits 0..24)
-  "sheep": 33538048,      // 羊的位棋盘(int)
-  "turn": "W",            // "W"=狼行棋 | "S"=羊行棋
-  "ply": 0,               // 回合数(可选)
-  "history": ["14:33538048:W"],  // 历史局面键(可选,用于羊变招)
-  "agent": "random"       // 智能体名(可选,默认 random)
-}
-```
-
-响应:
-
-```json
-{ "from": 2, "to": 12, "capture": true, "name": "C5→C3吃", "agent": "random" }
-```
-
-其它接口:`GET /api/agents`(列出智能体)、`POST /api/legal`(返回全部合法着法)。
-
-### 接入真正的引擎
-
-只需在 `ai/agents/` 下新增一个继承 `Agent` 的类并实现 `choose_move(state) -> Move`,
-再到 `ai/agents/__init__.py` 的 `AGENTS` 注册即可,前端无需改动:
-
-```python
-# ai/agents/solver.py (示意)
-from ..protocol import GameState, Move
-from .base import Agent
-
-class SolverAgent(Agent):
-    name = "solver"
-    def choose_move(self, state: GameState) -> Move:
-        # TODO: 查询 96 亿局面破解表 / 精确距离表 / 高压走廊开局书
-        return Move(from_=..., to=..., capture=...)
-```
-
-## 自检
-
-```bash
-python -c "from ai.protocol import GameState, legal_moves, terminal_outcome; \
-s=GameState(); print('初始狼合法着法数:', len(legal_moves(s))); print('终局?', terminal_outcome(s))"
-```
-
-预期输出 `初始狼合法着法数: 8`、`终局? (False, None)`。
-
-## 强化学习训练(类 AlphaGo)
-
-完整设计见 [docs/RL-DESIGN.md](docs/RL-DESIGN.md)。两阶段:SL(监督学习)→ PPO(自对弈强化)。
-依赖 `torch`、`tensorboard`、`matplotlib`、`tqdm`(通过 requirements.txt 安装)。
-
-```bash
-# 一键训练:数据生成 -> SL -> PPO -> 导出 -> 评估
-python rl/run_all.py                  # 完整训练(默认约 15~20 分钟,CPU)
-python rl/run_all.py --smoke          # 极简冒烟,秒级验证全流程
-python rl/run_all.py --games 150 --sims 25 --ppo-iters 40   # 更强/更慢
-
-# 或分步执行
-python rl/data_gen.py --games 80 --sims 15 --augment        # 1. MCTS 专家自对弈生成 SL 数据
-python rl/sl_train.py                                       # 2. 监督学习
-python rl/ppo.py --init rl/checkpoints/sl_policy.pt         # 3. PPO 自对弈
-python rl/export.py --ckpt rl/checkpoints/best.pt           # 4. 导出部署模型 model.pt
-python rl/eval.py --model rl/checkpoints/model.pt           # 5. 模型 vs 随机 评估
-```
-
-- **产物**:`rl/data/sl_data.npz`(结构化数据)、`rl/checkpoints/sl_policy.pt`(SL 模型)、
-  `rl/checkpoints/best.pt`(PPO 最佳)、`rl/checkpoints/model.pt`(部署用)。
-- **日志与可视化**:TensorBoard 标量在 `rl/checkpoints/{sl_run,ppo_run}/tb` 下,
-  结构化日志在对应目录 `metrics.jsonl`。启动面板:`tensorboard --logdir rl/checkpoints`。
-- **接入前端**:训练完成后,`ai/agents/nn_agent.py` 已注册为 `nn` 智能体;把
-  `ai/agents/__init__.py` 的 `DEFAULT_AGENT` 改为 `"nn"`(或前端去掉 `agent` 字段)即可用模型对弈。
-
-## 说明
-
-- 位棋盘编号 `0..24`(`pos = row*5 + col`,row=0 为顶行),坐标记号如 `C3`
-  (列 A–E 左→右、行 1–5 下→上),与上游项目完全一致,方便后续对接破解表。
-- 本项目为独立复刻,不依赖上游仓库的 27GB 数据表;随机 AI 仅作占位,可由上述 RL 模型替换。
-
-## Windows 独立环境（已验证）
-
-Python 3.12，CPU：torch 2.15.0+cpu、numpy 2.3.5、matplotlib 3.11.2、tensorboard 2.21.0。
+推荐 Python 3.12。基础网页、随机智能体和对局保存仅使用标准库；神经网络推理和训练需要安装依赖。
 
 ```powershell
 cd D:\learning\ai\wolf-sheep
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
-.\.venv\Scripts\python.exe server.py
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe server.py 8001
 ```
 
-打开 http://127.0.0.1:8000/。无需激活环境，直接使用环境内的 Python 即可。
-`requirements.txt` 是主要依赖，`requirements-lock.txt` 固定本次验证的全部依赖版本。
-
-验证命令：
-
-```powershell
-.\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe smoke_test.py
-node js_test.mjs
-$env:OMP_NUM_THREADS = '1'
-$env:MKL_NUM_THREADS = '1'
-.\.venv\Scripts\python.exe rl/run_all.py --smoke --data-dir artifacts/smoke/data --ckpt-dir artifacts/smoke/checkpoints
-```
-
-2026-11-28 验证：Python 3000 局随机对弈、JS 规则检查、HTTP 首页、nn 合法着法接口及训练五阶段均通过。
-冒烟训练仅验证流程，10 局评估为 0 胜 1 负 9 和，不代表训练充分的棋力。
-冒烟产物写入 artifacts/smoke，不覆盖已有 rl/checkpoints/model.pt。
-仓库仅包含源码和依赖清单；虚拟环境、模型、训练日志及棋局数据不上传。使用 nn 智能体前需训练或另行获取部署模型。
-
-## 联机双人对战
-
-点击“创建房间”后使用“复制受邀者链接”给朋友，地址栏为自己的进入链接。每局创建时随机分配狼羊，邀请方和受邀方阵营相反且固定，双方都从己方在下的视角操作，棋盘相差 180 度。对手加入后狼先行，双方轮流落子；界面显示等待对手、轮到你走及提交状态。
-
-走子、合法性和重复局面由服务器确认。当前地址带有专属玩家身份，复制受邀者链接按钮生成另一条身份链接。身份以链接中的随机凭证确定，不依赖浏览器缓存；在新浏览器打开自己的链接也可恢复原阵营。只修改 role 参数不能切换身份。持有同一身份链接的页面代表同一个玩家。邀请链接基于当前网页地址生成，支持 HTTP、HTTPS 及以 `/game/` 为前缀的部署。
-
-联机期间禁用单方重开、悔棋、切换阵营和手动判结果；新对局可退出后另建房间。房间保存在服务进程内存中，重启服务后需重新创建。
-
-回归验证（在项目目录运行）：
+Linux 已有 Python 3.10 环境时：
 
 ```bash
-python test_online.py
-# 在另一个终端启动专用测试服务
-python server.py 18001
-# 再执行两份真实前端逻辑与 HTTP 服务的集成测试
-node online_test.mjs http://127.0.0.1:18001/
+.venv310/bin/python server.py 8001
+# 指定数据目录，便于备份或部署
+.venv310/bin/python server.py 8001 --data-dir /root/project/wolf-sheep/rl/data
 ```
+
+打开 http://127.0.0.1:8001/。Nginx 继续转发至 `http://127.0.0.1:8001`。后台运行：
+
+```bash
+mkdir -p artifacts
+nohup .venv310/bin/python -u server.py 8001 > artifacts/server.log 2>&1 &
+```
+
+默认绑定 `127.0.0.1`，可用 `--host 0.0.0.0` 指定监听地址。部署需同时更新后端和 web 文件，并重启服务、强制刷新网页。页面需要 HTTP 服务，不支持直接双击 HTML 离线对弈。
+
+服务器旧 Python 环境若无法安装当前固定版本，可单独生成 Python 3.10 依赖清单，原文件不变：
+
+```bash
+sed -e 's/torch==2.15.0+cpu/torch==2.14.1+cpu/' \
+    -e 's/numpy==2.3.5/numpy==2.2.6/' requirements.txt > requirements-server.txt
+.venv310/bin/python -m pip install -r requirements-server.txt \
+  -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  --extra-index-url https://download.pytorch.org/whl/cpu
+```
+
+## 结构与职责
+
+```text
+server.py                 启动参数、依赖组装入口、退出处理
+backend/
+  http.py                 HTTP 路由、输入解析、错误响应和静态资源
+  service.py              对局用例、规则校验、AI 调用、悔棋、视图快照
+  repository.py           SQLite 对局保存及训练 JSONL 归档
+  errors.py               可预期业务错误
+web/
+  game.js                 交互控制器和请求调度
+  api.js                  HTTP 请求客户端
+  board.js                Canvas 绘制、旋转、点击坐标换算
+  ui.js                   状态面板和棋谱渲染
+  index.html / style.css  页面结构与样式
+ai/                       原有权威规则、协议和智能体（本次未修改）
+rl/                       原有训练、评估、导出和推理模型（本次未修改）
+tests/                    服务端和前端集成回归
+```
+
+详细接口、状态生命周期与约束见 [架构说明](docs/ARCHITECTURE.md)。新应用层每个文件声明职责，每个函数注明输入用途及行为。
+
+## 对局行为与数据
+
+- 服务端是棋盘的唯一来源；前端只提交起点、终点与版本号。
+- 人类及 AI 使用同一合法性检查与终局判定，棋谱坐标、存活数量、合法落点均由后端返回。
+- 每次落子和悔棋持久化；刷新或重启服务后，可用浏览器保存的对局 ID 恢复。
+- 人机悔棋撤销到上一轮人类行动前；观战撤两手。终局后不能悔棋，需新开一局。
+- AI 请求失败时停止自动行棋并显示错误；可选择随机智能体或重试，不在浏览器计算替代落子。
+- `rl/data/games.sqlite3` 保存当前对局和完整归档；`rl/data/human_games.jsonl` 保持原训练读取格式，终局按对局 ID 去重导出。导出失败后数据库仍保留记录，后续命令或服务启动时重试。
+- 对局 ID 是随机访问标识，仅保留在当前浏览器标签页存储中；没有账户体系。
+- 数据、模型、虚拟环境和日志都通过 `.gitignore` 排除上传。模型需本地训练或另行部署到 `rl/checkpoints/model.pt`。
+
+## 验证
+
+```bash
+python -m unittest discover -s tests -v
+python smoke_test.py
+# 一个终端启动隔离测试服务
+python server.py 18003 --data-dir artifacts/architecture-test
+# 另一个终端测试真实 HTTP 和前端控制器
+node tests/frontend_test.mjs http://127.0.0.1:18003/
+```
+
+## 训练与推理
+
+原训练命令、网络结构和智能体实现保持不变：
+
+```bash
+python rl/run_all.py --smoke --data-dir artifacts/smoke/data --ckpt-dir artifacts/smoke/checkpoints
+python rl/run_all.py
+python rl/export.py --ckpt rl/checkpoints/best.pt
+```
+
+训练设计见 [RL 设计文档](docs/RL-DESIGN.md)（其中旧前端接口描述属于重构前设计，当前应用以架构说明为准）。
+
+## 配置化训练
+
+- [监督学习配置](configs/supervised.yaml)
+- [强化学习配置](configs/reinforcement.yaml)：先离线奖励RL，再自对弈。
+
+两种模式都可以指定base模型、数据文件及最近N局，默认使用登记最佳模型和最近1000局。不再只训练“未使用”的样本；重复运行可以重用所选对局。当前本地39局不足1000，默认选用全部39局。
+
+```bash
+python tools/train.py --config configs/supervised.yaml
+python tools/train.py --config configs/reinforcement.yaml
+# 先查看实际选择，不执行训练
+python tools/train.py --config configs/reinforcement.yaml --dry-run
+```
+
+`base_model: best` 可改为具体模型路径；`data.path`指定JSONL数据；`data.recent_games`修改最近局数。评估仍为新旧模型20局，多项分布采样，双方各执狼10局。训练完成后只有直接击败当前登记冠军的候选才能晋升；不会自动覆盖服务模型。
+
+每次独立保存生效YAML配置、模型/数据快照、主要日志、指标和逐局评估。详见 [配置参数说明](docs/TRAINING_CONFIG.md) 和 [模型输入输出与训练算法](docs/TRAINING_LOGIC.md)。旧命令 `python tools/train_version.py` 现在转到默认强化配置，不再处理消费账本。
+
+
+## 监督学习只用于初始化
+
+训练生命周期为：**一次性监督初始化 → 持续离线奖励RL + 自对弈**。
+
+`configs/supervised.yaml` 仅用于第一阶段初始化；初始化成功后会记录 `rl/checkpoints/training_lifecycle.json`，后续再执行监督配置会明确拒绝。失败且未成功完成的初始化允许重试。重启游戏服务不会触发监督训练。
+
+历史成功的监督训练清单也会被识别为已初始化。本项目已有历史模型，因此直接使用强化配置即可，不需要重新监督初始化：
+
+```bash
+python tools/train.py --config configs/reinforcement.yaml
+```
+
+后续训练仍按配置选择base模型和最近N局数据。导入已有预训练模型也可以直接进入强化阶段，不强制重做监督学习。

@@ -1,0 +1,36 @@
+# 初始化后的持续训练：只做离线奖励RL -> 自对弈PPO -> 新旧模型20局评估。
+mode: reinforcement
+base_model: best # 也可指定 rl/checkpoints/versions/某版本/model.pt
+data:
+  path: rl/data/human_games.jsonl
+  recent_games: 1000
+output_dir: rl/checkpoints/versions
+runtime:
+  seed: 20261129
+  threads: 1
+offline:
+  epochs: 10
+  batch: 64
+  lr: 0.00005
+  gamma: 0.99
+  temperature: 0.5 # AWR优势权重的温度，不是落子采样温度
+  weight_max: 20.0
+  kl_coef: 0.1
+  value_coef: 0.5
+  wd: 0.0001
+  grad_clip: 0.5
+selfplay:
+  iters: 40
+  steps: 512
+  minibatch: 128
+  epochs: 4
+  lr: 0.00001
+  gamma: 0.99
+  lam: 0.95
+  eps: 0.2
+  c1: 0.01 # 熵奖励系数
+  c2: 0.5 # 价值损失系数
+  kl_coef: 0.1
+evaluation:
+  games: 20
+  temperature: 1.0

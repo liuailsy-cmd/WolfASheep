@@ -53,27 +53,13 @@
           <div class="hint" id="sideHint">你执狼,狼先手。</div>
         </div>
 
-        <div class="card" id="roomCard">
-          <div class="label">🌐 联机双人</div>
-          <div id="roomStatus" class="hint" style="margin-bottom:8px">创建房间随机分配狼羊，通过专属邀请链接加入；己方在下，狼先手</div>
-          <div id="roomLinkBox" style="display:none; margin-bottom:8px">
-            <input id="roomLinkInput" type="text" readonly style="width:100%;padding:6px;border:1px solid #aaa;border-radius:4px;font-size:12px;box-sizing:border-box" />
-            <button id="btnCopyLink" class="btn" style="width:100%;margin-top:4px">📋 复制受邀者链接</button>
-            <span id="copyFeedback" style="font-size:12px;color:#2d6a4f;display:none">✓ 已复制</span>
-          </div>
-          <div class="btn-row">
-            <button id="btnCreateRoom" class="btn primary">🏠 创建房间</button>
-            <button id="btnLeaveRoom" class="btn" style="display:none">🚪 退出房间</button>
-          </div>
-        </div>
-
         <div class="card">
           <div class="label">AI 强度</div>
           <div class="seg" id="aiSeg">
             <button class="seg-btn active" data-agent="nn">🧠 神经网络</button>
             <button class="seg-btn" data-agent="random">🎲 随机</button>
           </div>
-          <div class="hint" id="aiAgentHint">当前:神经网络(未连接 Python 服务时自动回退本地随机)</div>
+          <div class="hint" id="aiAgentHint">当前:神经网络，推理由服务端执行</div>
         </div>
 
         <div class="card">
@@ -83,7 +69,8 @@
             <button id="btnUndo" class="btn">↩ 悔棋</button>
             <button id="btnFlip" class="btn">🔄 旋转</button>
           </div>
-          <div class="hint" id="aiHint">AI 来源:Python(随机智能体)</div>
+          <div class="hint" id="aiHint" role="status" aria-live="polite">正在连接服务…</div>
+          <button id="btnRetry" class="btn hidden">重试 / 同步对局</button>
         </div>
 
         <div class="card">
@@ -109,6 +96,6 @@
     </footer>
   </div>
 
-  <script src="game.js"></script>
+  <script type="module" src="game.js"></script>
 </body>
 </html>

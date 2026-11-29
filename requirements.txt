@@ -4,3 +4,4 @@ numpy==2.3.5
 matplotlib>=3.10,<4
 tensorboard>=2.20,<3
 tqdm>=4.67,<5
+PyYAML>=6.0,<7

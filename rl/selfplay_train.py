@@ -48,7 +48,7 @@ def train(args):
     baseline = None
     if args.baseline and os.path.exists(args.baseline):
         baseline = load_model(args.baseline, device, args.filters, args.layers)
-        print(f"[SP] 基线(SL): {args.baseline}")
+        print(f"[SP] 固定基线: {args.baseline}")
     champion = copy.deepcopy(net)
     champion.eval()
 
@@ -83,7 +83,7 @@ def train(args):
             wr_champ = rc["win"] / args.eval_games
             logger.log(step, eval_winrate_random=wr_rand,
                        eval_winrate_baseline=wr_base, eval_winrate_champion=wr_champ)
-            print(f"[SP] eval 随机={wr_rand:.3f} 基线SL={wr_base:.3f} 冠军={wr_champ:.3f}",
+            print(f"[SP] eval 随机={wr_rand:.3f} 固定基线={wr_base:.3f} 冠军={wr_champ:.3f}",
                   flush=True)
 
             score = wr_rand + wr_base
@@ -98,7 +98,10 @@ def train(args):
 
     torch.save({"state_dict": net.state_dict(), "args": vars(args)},
                os.path.join(args.out_dir, "final.pt"))
-    print(f"[SP] 完成, 最佳综合分 {best_score:.3f}")
+    if best_score == -1e9:
+        print("[SP] 完成，阶段内未评估；已保存最终模型，等待后续新旧模型对战")
+    else:
+        print(f"[SP] 完成, 最佳综合分 {best_score:.3f}")
     logger.close()
 
 
